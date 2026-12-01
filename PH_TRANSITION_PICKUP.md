@@ -84,7 +84,7 @@ INNER JOIN (
 
 ## 4. FDP Spark query (seller × create date; export for dashboard)
 
-Edit `BETWEEN 20260919 AND 20261019` and optional PH/city filters.
+Cohort export (`pickup_cohort_sellers.sql`): `BETWEEN 20260901 AND 20261201` for 58 sellers in `seller_cohort_ids.txt` (as of Dec 2026 dashboard pull; fact freshness may cap at ~Nov 30).
 
 ```sql
 SELECT
