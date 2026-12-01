@@ -5,10 +5,12 @@ __pycache__/
 .env
 .env.*
 
-# Large local data (re-pull from FDP or keep locally)
+# Large local data — allow FDP pickup exports + small lists
 *.csv
 !seller_cohort_ids.txt
 !transition_map.csv
+!pickup_cohort_export.csv
+!pickup_performance_export.csv
 
 # Spreadsheets / dumps
 *.xlsx
