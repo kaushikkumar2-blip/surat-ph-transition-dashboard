@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.*
+
+# Large local data (re-pull from FDP or keep locally)
+*.csv
+!seller_cohort_ids.txt
+!transition_map.csv
+
+# Spreadsheets / dumps
+*.xlsx
+facility_mapper_dump.csv
+
+# IDE
+.vscode/
