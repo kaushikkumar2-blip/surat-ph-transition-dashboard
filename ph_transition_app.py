@@ -17,7 +17,8 @@ from build_ph_transition_dashboard import (
     read_raw_csv,
 )
 
-DEFAULT_RAW = ROOT / "pickup_cohort_export.csv"
+# Canonical cohort export (FDP → pickup_cohort_export.csv on GitHub)
+DEFAULT_RAW = (ROOT / "pickup_cohort_export.csv").resolve()
 COHORT_IDS = ROOT / "seller_cohort_ids.txt"
 MAP_COLUMNS = ["city", "seller_id", "old_ph", "new_ph", "transition_date", "wave"]
 
@@ -163,11 +164,14 @@ with st.sidebar:
         st.error("Pickup file not found.")
         st.stop()
     cohort = load_seller_cohort()
+    src = up.name if up is not None else Path(raw_path).name
     if cohort:
         raw = raw[raw["seller_id"].isin(cohort)]
-        st.caption(f"{len(raw):,} rows · **{len(cohort)}** seller cohort (`seller_cohort_ids.txt`)")
+        st.caption(
+            f"{len(raw):,} rows from `{src}` · **{len(cohort)}** sellers (`seller_cohort_ids.txt`)"
+        )
     else:
-        st.caption(f"{len(raw):,} rows loaded")
+        st.caption(f"{len(raw):,} rows from `{src}`")
     if st.button("Reload"):
         load_raw.clear()
         cached_transitions.clear()

@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_RAW = ROOT / "pickup_performance_export.csv"
+DEFAULT_RAW = ROOT / "pickup_cohort_export.csv"
 MAP = ROOT / "transition_map.csv"
 OUT = ROOT / "ph_transition_pickup_dashboard.xlsx"
 

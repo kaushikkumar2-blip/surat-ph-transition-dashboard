@@ -4,13 +4,13 @@ SELECT
     seller_id,
     created_date,
     COUNT(DISTINCT vendor_tracking_id) AS shipment_count,
-    COUNT(DISTINCT CASE WHEN pickup_lag_days = 0 THEN vendor_tracking_id END) AS d0_shipments,
+    COUNT(DISTINCT CASE WHEN pickup_lag_days IS NOT NULL AND pickup_lag_days <= 0 THEN vendor_tracking_id END) AS d0_shipments,
     COUNT(DISTINCT CASE WHEN pickup_lag_days = 1 THEN vendor_tracking_id END) AS d1_shipments,
     COUNT(DISTINCT CASE WHEN pickup_lag_days = 2 THEN vendor_tracking_id END) AS d2_shipments,
     COUNT(DISTINCT CASE WHEN pickup_lag_days = 3 THEN vendor_tracking_id END) AS d3_shipments,
     COUNT(DISTINCT CASE WHEN pickup_lag_days > 3 THEN vendor_tracking_id END) AS gt_d3_shipments,
     COUNT(DISTINCT CASE WHEN pickup_lag_days IS NULL THEN vendor_tracking_id END) AS not_picked_up,
-    ROUND(100.0 * COUNT(DISTINCT CASE WHEN pickup_lag_days = 0 THEN vendor_tracking_id END)
+    ROUND(100.0 * COUNT(DISTINCT CASE WHEN pickup_lag_days IS NOT NULL AND pickup_lag_days <= 0 THEN vendor_tracking_id END)
         / NULLIF(COUNT(DISTINCT vendor_tracking_id), 0), 2) AS d0_percent,
     ROUND(100.0 * COUNT(DISTINCT CASE WHEN pickup_lag_days = 1 THEN vendor_tracking_id END)
         / NULLIF(COUNT(DISTINCT vendor_tracking_id), 0), 2) AS d1_percent,
@@ -27,7 +27,7 @@ FROM (
         ext.seller_id,
         ext.vendor_tracking_id,
         TO_DATE(FROM_UNIXTIME(UNIX_TIMESTAMP(CAST(ext.shipment_created_at_date_key AS STRING), 'yyyyMMdd'))) AS created_date,
-        COALESCE(ph_first.name, ph_mp.name, ph_prof.name, ph_src.name, ph_origin.name) AS ph_name,
+        COALESCE(ph_mp.name, CAST(ext.mp_pickup_hub_key AS STRING)) AS ph_name,
         CASE
             WHEN p1.city IN ('GURGAON', 'PATAUDI', 'GHAZIABAD', 'NOIDA', 'GAUTAM BUDDHA NAGAR')
               OR UPPER(p1.city_combined) = 'NCR'
@@ -53,21 +53,15 @@ FROM (
                 THEN 'NCR' ELSE city_combined END AS city_combined
         FROM bigfoot_external_neo.scp_ekl__logistics_geo_hive_dim
     ) p1 ON ext.source_pincode_key = p1.logistics_geo_hive_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_first
-        ON ext.shipment_first_received_hub_id_key = ph_first.ekart_mdm_facility_mapper_dim_key
     LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_mp
         ON ext.mp_pickup_hub_key = ph_mp.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_prof
-        ON ext.profiled_hub_id_key = ph_prof.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_src
-        ON ext.source_hub_key = ph_src.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_origin
-        ON ext.shipment_origin_facility_id_key = ph_origin.ekart_mdm_facility_mapper_dim_key
     WHERE ext.seller_type NOT IN (
             'Non-FA','FA','WSR','MYN','MYS','FKW','FKH','MYE',
             'MP_FBF_SELLER','MP_NON_FBF_SELLER','SF2','SF3','SF4'
         )
       AND LOWER(ext.ekl_shipment_type) NOT IN ('rvp')
+      AND LOWER(COALESCE(ext.shipment_current_status, '')) NOT LIKE '%cancel%'
+      AND LOWER(COALESCE(ext.mp_current_status, '')) NOT LIKE '%cancel%'
       AND ext.vendor_tracking_id NOT LIKE 'FMP%'
       AND ext.shipment_created_at_date_key BETWEEN 20260901 AND 20261201
       AND ext.seller_id IN (

@@ -12,7 +12,8 @@ End-to-end notes for **NL EXT first-mile pickup performance** (D0–D3 buckets),
 | **`transition_map.csv`** | Maintain `city`, `seller_id`, `old_ph`, `new_ph`, `transition_date`, `wave` |
 | **`build_ph_transition_dashboard.py`** | Join export + map → Excel pre/post |
 | **`ph_transition_app.py`** | Streamlit: city / hub / seller views, WoW/MoM trends, **single-seller pre vs post** |
-| **Raw export** | `pickup_performance_export.csv` (FDP QaaS CSV; COALESCE PH joins) |
+| **Raw export (dashboard default)** | `pickup_cohort_export.csv` — cohort sellers, `mp_pickup_hub`; refreshed Dec 2026 |
+| **Full seven-city export** | `pickup_performance_export.csv` (older wider pull) |
 
 **Where to run SQL:** FDP QaaS **Spark** (`teamId: core-logistics-t`, `queue: adhoc`) — **not** BigQuery (`bigfoot_external_neo` is Hive on FDP only).
 
@@ -41,9 +42,11 @@ pickup_lag_days = PH_in_date − create_date   (calendar days)
 - PH in: `shipment_received_at_origin_date_key`
 - Seller: `seller_id`
 - Source city: `source_pincode_key` → `logistics_geo_hive_dim`
-- PH name: COALESCE across `shipment_first_received_hub_id_key`, `mp_pickup_hub_key`, `profiled_hub_id_key`, `source_hub_key`, `shipment_origin_facility_id_key` → facility mapper `name`
+- PH name: **`mp_pickup_hub_key`** → `scp_ekl__ekart_mdm_facility_mapper_dim.name` (fallback: hub key string). Do **not** COALESCE first-received / motherhub keys — that mis-labels pickup hub.
 
-**Filters (standard EXT NL):** exclude RVP, `FMP%`, and the usual `seller_type` list.
+**Filters (standard EXT NL):** exclude RVP, cancel statuses (`shipment_current_status`, `mp_current_status`), `FMP%`, and the usual `seller_type` list.
+
+**Reference (validated NL pickup logic):** cumulative D0/D1/D2 from create → PH-in (`shipment_received_at_origin_date_key`); hub grain = assigned pickup hub only. Dashboard export keeps **per-day** D0–D3 buckets plus daily `created_date` grain for trends (D0+D1 % in app = disjoint day 0 + day 1, same as cumulative picked-by-D1 when lag ≥ 0).
 
 ---
 
@@ -84,7 +87,7 @@ INNER JOIN (
 
 ## 4. FDP Spark query (seller × create date; export for dashboard)
 
-Cohort export (`pickup_cohort_sellers.sql`): `BETWEEN 20260901 AND 20261201` for 58 sellers in `seller_cohort_ids.txt` (as of Dec 2026 dashboard pull; fact freshness may cap at ~Nov 30).
+Cohort export — **canonical SQL:** `pickup_cohort_sellers.sql` (`BETWEEN 20260901 AND 20261201`, 58 sellers in `seller_cohort_ids.txt`).
 
 ```sql
 SELECT
@@ -115,7 +118,7 @@ FROM (
     SELECT
         ext.seller_id,
         ext.vendor_tracking_id,
-        COALESCE(ph_first.name, ph_mp.name, ph_prof.name, ph_src.name, ph_origin.name) AS ph_name,
+        COALESCE(ph_mp.name, CAST(ext.mp_pickup_hub_key AS STRING)) AS ph_name,
         TO_DATE(FROM_UNIXTIME(UNIX_TIMESTAMP(CAST(ext.shipment_created_at_date_key AS STRING), 'yyyyMMdd'))) AS created_date,
         CASE
             WHEN p1.city IN ('GURGAON', 'PATAUDI', 'GHAZIABAD', 'NOIDA', 'GAUTAM BUDDHA NAGAR')
@@ -155,21 +158,15 @@ FROM (
             END AS city_combined
         FROM bigfoot_external_neo.scp_ekl__logistics_geo_hive_dim
     ) p1 ON ext.source_pincode_key = p1.logistics_geo_hive_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_first
-        ON ext.shipment_first_received_hub_id_key = ph_first.ekart_mdm_facility_mapper_dim_key
     LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_mp
         ON ext.mp_pickup_hub_key = ph_mp.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_prof
-        ON ext.profiled_hub_id_key = ph_prof.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_src
-        ON ext.source_hub_key = ph_src.ekart_mdm_facility_mapper_dim_key
-    LEFT JOIN bigfoot_external_neo.scp_ekl__ekart_mdm_facility_mapper_dim ph_origin
-        ON ext.shipment_origin_facility_id_key = ph_origin.ekart_mdm_facility_mapper_dim_key
     WHERE ext.seller_type NOT IN (
             'Non-FA','FA','WSR','MYN','MYS','FKW','FKH','MYE',
             'MP_FBF_SELLER','MP_NON_FBF_SELLER','SF2','SF3','SF4'
         )
       AND LOWER(ext.ekl_shipment_type) NOT IN ('rvp')
+      AND LOWER(COALESCE(ext.shipment_current_status, '')) NOT LIKE '%cancel%'
+      AND LOWER(COALESCE(ext.mp_current_status, '')) NOT LIKE '%cancel%'
       AND ext.vendor_tracking_id NOT LIKE 'FMP%'
       AND ext.shipment_created_at_date_key BETWEEN 20260919 AND 20261019
 ) ship
@@ -178,7 +175,7 @@ GROUP BY pickup_city, ph_name, seller_id, created_date
 ORDER BY pickup_city, ph_name, seller_id, created_date
 ```
 
-**PH names:** use COALESCE joins above (Sep–Oct 2026 export: ~312k rows, `ph_name` populated on all rows).
+**PH names:** `mp_pickup_hub_key` → mapper `name` (older COALESCE-first-received exports skewed Motherhub).
 
 ---
 
