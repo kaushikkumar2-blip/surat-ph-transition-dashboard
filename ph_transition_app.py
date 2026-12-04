@@ -89,16 +89,21 @@ def slice_city(raw: pd.DataFrame, city: str, d0: pd.Timestamp, d1: pd.Timestamp)
     return raw.loc[m].copy()
 
 
-def _hub_table(sub: pd.DataFrame) -> pd.DataFrame:
+def _hub_table(sub: pd.DataFrame, group_cols: list[str] | None = None) -> pd.DataFrame:
     if sub.empty:
         return sub
-    g = agg_grouped(sub, ["ph_name"])
-    g["ph_name"] = g["ph_name"].astype(object).fillna("(missing)")
-    cols = {"ph_name": "ph_name", **{k: disp for k, disp in PERF_COLS}}
-    out = g[list(cols.keys())].rename(columns=cols)
+    keys = group_cols or ["ph_name"]
+    g = agg_grouped(sub, keys)
+    if "ph_name" in keys:
+        g["ph_name"] = g["ph_name"].astype(object).fillna("(missing)")
+    out = g.rename(columns={k: disp for k, disp in PERF_COLS})
+    if "seller_id" in keys:
+        out = out.rename(columns={"seller_id": "Seller"})
     for k, disp in PERF_COLS:
-        if k.endswith("_shipments") or k == "shipment_count":
+        if disp in out.columns and (k.endswith("_shipments") or k == "shipment_count"):
             out[disp] = out[disp].astype(int)
+    if "Seller" in out.columns:
+        return out.sort_values(["Seller", "Shipments"], ascending=[True, False]).reset_index(drop=True)
     return out.sort_values("Shipments", ascending=False).reset_index(drop=True)
 
 
@@ -119,10 +124,14 @@ def seller_by_time(sub: pd.DataFrame, grain: str) -> pd.DataFrame:
         t["Time bucket"] = t["created_date"].dt.to_period("M").astype(str)
     else:
         t["Time bucket"] = t["created_date"].dt.date.astype(str)
-    g = agg_grouped(t, ["Time bucket", "ph_name"])
+    time_keys = ["Time bucket", "ph_name"]
+    if "seller_id" in t.columns and t["seller_id"].nunique() > 1:
+        time_keys = ["seller_id", "Time bucket", "ph_name"]
+    g = agg_grouped(t, time_keys)
     g["ph_name"] = g["ph_name"].astype(object).fillna("(missing)")
     g = g.rename(
         columns={
+            "seller_id": "Seller",
             "ph_name": "Pickup hub",
             "shipment_count": "Shipments",
             "d0_percent": "D0 %",
@@ -133,7 +142,9 @@ def seller_by_time(sub: pd.DataFrame, grain: str) -> pd.DataFrame:
     )
     g["Shipments"] = g["Shipments"].astype(int)
     cols = ["Time bucket", "Pickup hub", "Shipments", "D0 %", "D1 %", "D0+D1 %", "Not picked %"]
-    return g[cols].sort_values(["Time bucket", "Pickup hub"]).reset_index(drop=True)
+    if "Seller" in g.columns:
+        cols = ["Seller"] + cols
+    return g[cols].sort_values([c for c in cols if c != "Shipments"]).reset_index(drop=True)
 
 
 def slice_seller(raw: pd.DataFrame, city: str, seller_id: str, d0: pd.Timestamp, d1: pd.Timestamp) -> pd.DataFrame:
@@ -235,7 +246,7 @@ tm_city = tm[tm["city"].str.casefold() == city.casefold()] if not tm.empty else 
 with st.expander("How to read", expanded=False):
     st.markdown(
         "All metrics are for shipments **created** in the selected date range. "
-        "**Seller view**: every **pickup hub** (`ph_name`) that handled that seller in the range gets its own row."
+        "**Seller view**: pick **one or more sellers** — each **pickup hub** row per seller in range."
     )
 
 if view == "By pickup hub (PH)":
@@ -267,18 +278,40 @@ else:
         st.stop()
 
     labels = {sid: f"{sid} ({int(vols[sid]):,} shipments)" for sid in seller_ids}
-    pick_label = st.selectbox("Seller", [labels[s] for s in seller_ids])
-    seller_id = next(s for s, lbl in labels.items() if lbl == pick_label)
+    label_list = [labels[s] for s in seller_ids]
+    default_n = min(3, len(label_list))
+    c_sel, c_all = st.columns([4, 1])
+    with c_all:
+        if st.button("All sellers", use_container_width=True):
+            st.session_state["seller_multi"] = label_list
+    picked_labels = st.multiselect(
+        "Seller(s)",
+        label_list,
+        default=label_list[:default_n],
+        key="seller_multi",
+        placeholder="Choose one or more sellers",
+    )
+    if not picked_labels:
+        st.info("Select at least one seller.")
+        st.stop()
+    picked_ids = [s for s, lbl in labels.items() if lbl in picked_labels]
     grain = st.selectbox("Time breakdown (optional)", ["—", "Day", "Week", "Month"])
 
-    sub = slice_seller(raw, city, seller_id, d0, d1)
-    hub_tbl = _hub_table(sub)
-    st.subheader(f"{seller_id} · all pickup hubs")
-    st.caption(f"{d0.date()} → {d1.date()} · {int(sub['shipment_count'].sum()):,} shipments · {len(hub_tbl)} hubs")
-    st.dataframe(hub_tbl.rename(columns={"ph_name": "Pickup hub"}), width="stretch", hide_index=True)
+    sub = city_slice[city_slice["seller_id"].isin(picked_ids)]
+    multi = len(picked_ids) > 1
+    group_keys = ["seller_id", "ph_name"] if multi else ["ph_name"]
+    hub_tbl = _hub_table(sub, group_keys).rename(columns={"ph_name": "Pickup hub"})
+    title = f"{len(picked_ids)} sellers · pickup hubs" if multi else f"{picked_ids[0]} · all pickup hubs"
+    st.subheader(title)
+    hub_n = len(hub_tbl) if multi else hub_tbl["Pickup hub"].nunique()
+    st.caption(
+        f"{d0.date()} → {d1.date()} · {int(sub['shipment_count'].sum()):,} shipments"
+        + (f" · {hub_n} seller×hub rows" if multi else f" · {hub_n} hubs")
+    )
+    st.dataframe(hub_tbl, width="stretch", hide_index=True)
 
     if grain != "—":
-        st.subheader(f"By {grain.lower()} × hub")
+        st.subheader(f"By {grain.lower()} × hub" + (" × seller" if multi else ""))
         brk = seller_by_time(sub, grain)
         st.dataframe(brk, width="stretch", hide_index=True)
 
