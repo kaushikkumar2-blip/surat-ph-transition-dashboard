@@ -12,7 +12,7 @@ End-to-end notes for **NL EXT first-mile pickup performance** (D0–D3 buckets),
 | **`transition_map.csv`** | Maintain `city`, `seller_id`, `old_ph`, `new_ph`, `transition_date`, `wave` |
 | **`build_ph_transition_dashboard.py`** | Join export + map → Excel pre/post |
 | **`ph_transition_app.py`** | Streamlit: city / hub / seller views, WoW/MoM trends, **single-seller pre vs post** |
-| **Raw export (dashboard default)** | `pickup_cohort_export.csv` — cohort sellers, `mp_pickup_hub`; window ends **2026-12-07** (fact through ~Dec 6 create dates) |
+| **Raw export (dashboard default)** | `pickup_cohort_export.csv` — cohort sellers, `mp_pickup_hub`; window ends **2026-12-08** (fact freshness may lag create date by ~1 day) |
 | **Full seven-city export** | `pickup_performance_export.csv` (older wider pull) |
 
 **Where to run SQL:** FDP QaaS **Spark** (`teamId: core-logistics-t`, `queue: adhoc`) — **not** BigQuery (`bigfoot_external_neo` is Hive on FDP only).
@@ -87,7 +87,7 @@ INNER JOIN (
 
 ## 4. FDP Spark query (seller × create date; export for dashboard)
 
-Cohort export — **canonical SQL:** `pickup_cohort_sellers.sql` (`BETWEEN 20260901 AND 20261207`, 58 sellers in `seller_cohort_ids.txt`).
+Cohort export — **canonical SQL:** `pickup_cohort_sellers.sql` (`BETWEEN 20260901 AND 20261208`, 58 sellers in `seller_cohort_ids.txt`).
 
 ```sql
 SELECT

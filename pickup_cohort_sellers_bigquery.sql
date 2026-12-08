@@ -89,7 +89,7 @@ FROM (
     AND LOWER(COALESCE(ext.shipment_current_status, '')) NOT LIKE '%cancel%'
     AND LOWER(COALESCE(ext.mp_current_status, '')) NOT LIKE '%cancel%'
     AND ext.vendor_tracking_id NOT LIKE 'FMP%'
-    AND ext.shipment_created_at_date_key BETWEEN 20260901 AND 20261207
+    AND ext.shipment_created_at_date_key BETWEEN 20260901 AND 20261208
     AND ext.seller_id IN (
       'EPS_878d69290fbbcd608c0b8e06719e3e65',
       'SDL_e324fbd611cd3168969db9a2988d6dd5',
