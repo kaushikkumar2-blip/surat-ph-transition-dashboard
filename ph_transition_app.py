@@ -1,4 +1,4 @@
-"""Streamlit: PH transition pickup — city → PH or seller, readable tables."""
+"""Streamlit: pickup performance by city — hub and seller views."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,21 +6,10 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from build_ph_transition_dashboard import (
-    MAP,
-    ROOT,
-    agg_grouped,
-    clean_raw,
-    infer_ph_transitions,
-    load_map,
-    normalize_map,
-    read_raw_csv,
-)
+from build_ph_transition_dashboard import ROOT, agg_grouped, clean_raw, read_raw_csv
 
-# Canonical cohort export (FDP → pickup_cohort_export.csv on GitHub)
 DEFAULT_RAW = (ROOT / "pickup_cohort_export.csv").resolve()
 COHORT_IDS = ROOT / "seller_cohort_ids.txt"
-MAP_COLUMNS = ["city", "seller_id", "old_ph", "new_ph", "transition_date", "wave"]
 
 PERF_COLS: list[tuple[str, str]] = [
     ("shipment_count", "Shipments"),
@@ -33,7 +22,7 @@ PERF_COLS: list[tuple[str, str]] = [
     ("not_picked_up_percent", "Not picked %"),
 ]
 
-st.set_page_config(page_title="PH transition pickup", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Pickup performance", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown(
     """
@@ -51,35 +40,15 @@ def load_raw(path: str, mtime: float) -> pd.DataFrame:
     return clean_raw(read_raw_csv(path))
 
 
-@st.cache_data(show_spinner="Detecting PH switches…")
-def cached_transitions(
-    path: str,
-    mtime: float,
-    min_prior: int,
-    min_post: int,
-    all_switches: bool,
-) -> pd.DataFrame:
-    raw = load_raw(path, mtime)
-    return infer_ph_transitions(
-        raw,
-        min_prior_days=min_prior,
-        min_post_days=min_post,
-        latest_per_seller=not all_switches,
-    )
-
-
-def ensure_map_columns(df: pd.DataFrame) -> pd.DataFrame:
-    for c in MAP_COLUMNS:
-        if c not in df.columns:
-            df[c] = ""
-    return df[MAP_COLUMNS]
-
-
 def load_seller_cohort(path: Path = COHORT_IDS) -> set[str] | None:
     if not path.is_file():
         return None
     ids = {ln.strip() for ln in path.read_text().splitlines() if ln.strip()}
     return ids or None
+
+
+def norm_ph(series: pd.Series) -> pd.Series:
+    return series.astype(object).fillna("(missing)")
 
 
 def slice_city(raw: pd.DataFrame, city: str, d0: pd.Timestamp, d1: pd.Timestamp) -> pd.DataFrame:
@@ -95,23 +64,28 @@ def _hub_table(sub: pd.DataFrame, group_cols: list[str] | None = None) -> pd.Dat
     keys = group_cols or ["ph_name"]
     g = agg_grouped(sub, keys)
     if "ph_name" in keys:
-        g["ph_name"] = g["ph_name"].astype(object).fillna("(missing)")
+        g["ph_name"] = norm_ph(g["ph_name"])
+    if "created_date" in keys:
+        g["created_date"] = pd.to_datetime(g["created_date"]).dt.date.astype(str)
     out = g.rename(columns={k: disp for k, disp in PERF_COLS})
     if "seller_id" in keys:
         out = out.rename(columns={"seller_id": "Seller"})
+    if "created_date" in keys:
+        out = out.rename(columns={"created_date": "Date"})
+    if "ph_name" in keys:
+        out = out.rename(columns={"ph_name": "Pickup hub"})
     for k, disp in PERF_COLS:
         if disp in out.columns and (k.endswith("_shipments") or k == "shipment_count"):
             out[disp] = out[disp].astype(int)
+    if "Date" in out.columns and "Seller" in out.columns:
+        return out.sort_values(["Date", "Seller"], ascending=[True, True]).reset_index(drop=True)
+    if "Date" in out.columns and "Pickup hub" in out.columns:
+        return out.sort_values(["Date", "Pickup hub"], ascending=[True, True]).reset_index(drop=True)
     if "Seller" in out.columns:
         return out.sort_values(["Seller", "Shipments"], ascending=[True, False]).reset_index(drop=True)
+    if "Pickup hub" in out.columns:
+        return out.sort_values("Shipments", ascending=False).reset_index(drop=True)
     return out.sort_values("Shipments", ascending=False).reset_index(drop=True)
-
-
-@st.cache_data(show_spinner=False)
-def hub_summary(city: str, d0: str, d1: str, raw_path: str, mtime: float) -> pd.DataFrame:
-    raw = load_raw(raw_path, mtime)
-    sub = slice_city(raw, city, pd.Timestamp(d0), pd.Timestamp(d1))
-    return _hub_table(sub)
 
 
 def seller_by_time(sub: pd.DataFrame, grain: str) -> pd.DataFrame:
@@ -128,7 +102,7 @@ def seller_by_time(sub: pd.DataFrame, grain: str) -> pd.DataFrame:
     if "seller_id" in t.columns and t["seller_id"].nunique() > 1:
         time_keys = ["seller_id", "Time bucket", "ph_name"]
     g = agg_grouped(t, time_keys)
-    g["ph_name"] = g["ph_name"].astype(object).fillna("(missing)")
+    g["ph_name"] = norm_ph(g["ph_name"])
     g = g.rename(
         columns={
             "seller_id": "Seller",
@@ -147,17 +121,6 @@ def seller_by_time(sub: pd.DataFrame, grain: str) -> pd.DataFrame:
     return g[cols].sort_values([c for c in cols if c != "Shipments"]).reset_index(drop=True)
 
 
-def slice_seller(raw: pd.DataFrame, city: str, seller_id: str, d0: pd.Timestamp, d1: pd.Timestamp) -> pd.DataFrame:
-    return raw[
-        (raw["seller_id"] == seller_id)
-        & (raw["pickup_city"].str.casefold() == city.casefold())
-        & (raw["created_date"] >= d0)
-        & (raw["created_date"] <= d1)
-    ].copy()
-
-
-tm = pd.DataFrame(columns=MAP_COLUMNS)
-
 # —— Sidebar ——
 with st.sidebar:
     st.header("Data")
@@ -165,12 +128,8 @@ with st.sidebar:
     up = st.file_uploader("Or upload CSV", type=["csv"])
     if up is not None:
         raw = clean_raw(read_raw_csv(up))
-        raw_mtime = 0.0
-        raw_path_use = "__upload__"
     elif Path(raw_path).is_file():
         raw = load_raw(raw_path, Path(raw_path).stat().st_mtime)
-        raw_mtime = Path(raw_path).stat().st_mtime
-        raw_path_use = raw_path
     else:
         st.error("Pickup file not found.")
         st.stop()
@@ -178,42 +137,14 @@ with st.sidebar:
     src = up.name if up is not None else Path(raw_path).name
     if cohort:
         raw = raw[raw["seller_id"].isin(cohort)]
-        st.caption(
-            f"{len(raw):,} rows from `{src}` · **{len(cohort)}** sellers (`seller_cohort_ids.txt`)"
-        )
+        st.caption(f"{len(raw):,} rows from `{src}` · **{len(cohort)}** sellers")
     else:
         st.caption(f"{len(raw):,} rows from `{src}`")
     if st.button("Reload"):
         load_raw.clear()
-        cached_transitions.clear()
-        hub_summary.clear()
-        hub_summary.clear()
 
-    with st.expander("Optional · PH switch detection", expanded=False):
-        transition_source = st.radio("Source", ["Inferred (ph_name)", "Manual CSV"], key="tx_src")
-        if transition_source.startswith("Inferred"):
-            min_prior = st.slider("Min days on old PH", 1, 14, 3)
-            min_post = st.slider("Min days on new PH", 1, 14, 1)
-            all_sw = st.checkbox("All switches per seller", False)
-            if raw_path_use == "__upload__":
-                tm = infer_ph_transitions(raw, min_prior, min_post, latest_per_seller=not all_sw)
-            else:
-                tm = cached_transitions(raw_path_use, raw_mtime, min_prior, min_post, all_sw)
-        else:
-            try:
-                tm_file = load_map(MAP)
-            except Exception:
-                tm_file = pd.DataFrame(columns=MAP_COLUMNS)
-            edited = st.data_editor(ensure_map_columns(tm_file), num_rows="dynamic", key="tx_edit")
-            if st.button("Save CSV"):
-                ensure_map_columns(edited).to_csv(MAP, index=False)
-                st.success("Saved")
-            tm = normalize_map(ensure_map_columns(edited))
-        if cohort is not None:
-            tm = tm[tm["seller_id"].isin(cohort)]
-
-st.title("Pickup performance · PH transitions")
-st.caption("Pick **city** + **date range**, then **hub** roll-up or **seller** (one row per pickup hub).")
+st.title("Pickup performance")
+st.caption("Shipments **created** in the selected city and date range.")
 
 cities = sorted(raw["pickup_city"].dropna().unique().tolist())
 if not cities:
@@ -225,51 +156,54 @@ dmax = raw["created_date"].max().date()
 
 c1, c2, c3 = st.columns([1, 1.2, 1])
 with c1:
-    city = st.selectbox("1 · City", cities, index=cities.index("Surat") if "Surat" in cities else 0)
+    city = st.selectbox("City", cities, index=cities.index("Surat") if "Surat" in cities else 0)
 with c2:
     dr = st.date_input(
-        "2 · Date range (create date)",
+        "Create date range",
         value=(dmin, dmax),
         min_value=dmin,
         max_value=dmax,
     )
 with c3:
-    view = st.radio("3 · View", ["By pickup hub (PH)", "By seller"], horizontal=True)
+    view = st.radio("View", ["By pickup hub", "By seller"], horizontal=True)
 
 if not isinstance(dr, tuple) or len(dr) != 2:
     st.info("Select a start and end date.")
     st.stop()
 d0, d1 = pd.Timestamp(dr[0]), pd.Timestamp(dr[1])
+city_slice = slice_city(raw, city, d0, d1)
+if city_slice.empty:
+    st.warning("No rows for this city / range.")
+    st.stop()
 
-tm_city = tm[tm["city"].str.casefold() == city.casefold()] if not tm.empty else tm
+if view == "By pickup hub":
+    st.subheader(f"{city} · hub summary")
+    st.caption(f"{d0.date()} → {d1.date()} · volume-weighted %")
 
-with st.expander("How to read", expanded=False):
-    st.markdown(
-        "All metrics are for shipments **created** in the selected date range. "
-        "**Seller view**: pick **one or more sellers** — each **pickup hub** row per seller in range."
-    )
+    hub_overall = _hub_table(city_slice, ["ph_name"])
+    st.dataframe(hub_overall, width="stretch", hide_index=True)
 
-if view == "By pickup hub (PH)":
-    st.subheader(f"{city} · hub performance")
-    st.caption(f"Create dates {d0.date()} → {d1.date()} · volume-weighted %")
-    if raw_path_use == "__upload__":
-        tbl = _hub_table(slice_city(raw, city, d0, d1))
-    else:
-        tbl = hub_summary(city, str(d0.date()), str(d1.date()), raw_path_use, raw_mtime)
-    if tbl.empty:
-        st.warning("No rows for this city / range.")
-    else:
-        hubs = tbl["ph_name"].tolist()
-        pick = st.selectbox("Focus hub (optional filter)", ["All hubs"] + hubs)
-        show = tbl if pick == "All hubs" else tbl[tbl["ph_name"] == pick]
-        st.dataframe(show.rename(columns={"ph_name": "Pickup hub"}), width="stretch", hide_index=True)
+    hubs = hub_overall["Pickup hub"].tolist()
+    pick = st.selectbox("Pickup hub", hubs)
+    hub_slice = city_slice[norm_ph(city_slice["ph_name"]) == pick]
+
+    st.subheader(f"{pick} · day on day")
+    st.caption("Hub KPIs by shipment create date.")
+    hub_daily = _hub_table(hub_slice, ["created_date"])
+    st.dataframe(hub_daily, width="stretch", hide_index=True)
+
+    st.subheader(f"{pick} · sellers")
+    tab_all, tab_day = st.tabs(["Overall (range)", "Day on day"])
+
+    with tab_all:
+        st.caption("Sellers with volume on this hub across the full range.")
+        st.dataframe(_hub_table(hub_slice, ["seller_id"]), width="stretch", hide_index=True)
+
+    with tab_day:
+        st.caption("Seller × create date at this hub.")
+        st.dataframe(_hub_table(hub_slice, ["created_date", "seller_id"]), width="stretch", hide_index=True)
 
 else:
-    city_slice = slice_city(raw, city, d0, d1)
-    if city_slice.empty:
-        st.warning("No rows for this city / range.")
-        st.stop()
-
     vols = city_slice.groupby("seller_id", observed=True)["shipment_count"].sum().sort_values(ascending=False)
     search = st.text_input("Filter seller ID", "").strip().lower()
     seller_ids = [s for s in vols.index.astype(str) if not search or search in s.lower()]
@@ -280,7 +214,7 @@ else:
     labels = {sid: f"{sid} ({int(vols[sid]):,} shipments)" for sid in seller_ids}
     label_list = [labels[s] for s in seller_ids]
     default_n = min(3, len(label_list))
-    c_sel, c_all = st.columns([4, 1])
+    _, c_all = st.columns([4, 1])
     with c_all:
         if st.button("All sellers", use_container_width=True):
             st.session_state["seller_multi"] = label_list
@@ -295,26 +229,17 @@ else:
         st.info("Select at least one seller.")
         st.stop()
     picked_ids = [s for s, lbl in labels.items() if lbl in picked_labels]
-    grain = st.selectbox("Time breakdown (optional)", ["—", "Day", "Week", "Month"])
+    grain = st.selectbox("Extra breakdown", ["—", "Day", "Week", "Month"])
 
     sub = city_slice[city_slice["seller_id"].isin(picked_ids)]
     multi = len(picked_ids) > 1
     group_keys = ["seller_id", "ph_name"] if multi else ["ph_name"]
-    hub_tbl = _hub_table(sub, group_keys).rename(columns={"ph_name": "Pickup hub"})
-    title = f"{len(picked_ids)} sellers · pickup hubs" if multi else f"{picked_ids[0]} · all pickup hubs"
+    hub_tbl = _hub_table(sub, group_keys)
+    title = f"{len(picked_ids)} sellers · pickup hubs" if multi else f"{picked_ids[0]} · pickup hubs"
     st.subheader(title)
-    hub_n = len(hub_tbl) if multi else hub_tbl["Pickup hub"].nunique()
-    st.caption(
-        f"{d0.date()} → {d1.date()} · {int(sub['shipment_count'].sum()):,} shipments"
-        + (f" · {hub_n} seller×hub rows" if multi else f" · {hub_n} hubs")
-    )
+    st.caption(f"{int(sub['shipment_count'].sum()):,} shipments in range")
     st.dataframe(hub_tbl, width="stretch", hide_index=True)
 
     if grain != "—":
-        st.subheader(f"By {grain.lower()} × hub" + (" × seller" if multi else ""))
-        brk = seller_by_time(sub, grain)
-        st.dataframe(brk, width="stretch", hide_index=True)
-
-if not tm_city.empty:
-    with st.expander("Inferred / manual PH switches (this city)", expanded=False):
-        st.dataframe(tm_city, width="stretch", hide_index=True)
+        st.subheader(f"By {grain.lower()}" + (" · seller" if multi else ""))
+        st.dataframe(seller_by_time(sub, grain), width="stretch", hide_index=True)
