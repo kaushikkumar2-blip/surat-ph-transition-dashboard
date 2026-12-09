@@ -1,6 +1,7 @@
 """Streamlit: pickup performance by city — hub and seller views."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -49,6 +50,21 @@ def load_seller_cohort(path: Path = COHORT_IDS) -> set[str] | None:
 
 def norm_ph(series: pd.Series) -> pd.Series:
     return series.astype(object).fillna("(missing)")
+
+
+def parse_seller_ids(text: str) -> list[str]:
+    """Split pasted Excel cells: newlines, tabs, commas, semicolons, spaces."""
+    if not text or not text.strip():
+        return []
+    parts = re.split(r"[\s,;\t]+", text.strip())
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        sid = p.strip().strip('"').strip("'")
+        if sid and sid not in seen:
+            seen.add(sid)
+            out.append(sid)
+    return out
 
 
 def slice_city(raw: pd.DataFrame, city: str, d0: pd.Timestamp, d1: pd.Timestamp) -> pd.DataFrame:
@@ -205,30 +221,59 @@ if view == "By pickup hub":
 
 else:
     vols = city_slice.groupby("seller_id", observed=True)["shipment_count"].sum().sort_values(ascending=False)
-    search = st.text_input("Filter seller ID", "").strip().lower()
-    seller_ids = [s for s in vols.index.astype(str) if not search or search in s.lower()]
-    if not seller_ids:
-        st.warning("No seller matches filter.")
-        st.stop()
-
-    labels = {sid: f"{sid} ({int(vols[sid]):,} shipments)" for sid in seller_ids}
-    label_list = [labels[s] for s in seller_ids]
-    default_n = min(3, len(label_list))
-    _, c_all = st.columns([4, 1])
-    with c_all:
-        if st.button("All sellers", use_container_width=True):
-            st.session_state["seller_multi"] = label_list
-    picked_labels = st.multiselect(
-        "Seller(s)",
-        label_list,
-        default=label_list[:default_n],
-        key="seller_multi",
-        placeholder="Choose one or more sellers",
+    in_city = set(vols.index.astype(str))
+    sel_mode = st.radio(
+        "Seller selection",
+        ["Paste from Excel", "Pick from list"],
+        horizontal=True,
+        help="Paste a column of seller IDs from Excel (Ctrl+V into the box below).",
     )
-    if not picked_labels:
-        st.info("Select at least one seller.")
-        st.stop()
-    picked_ids = [s for s, lbl in labels.items() if lbl in picked_labels]
+
+    if sel_mode == "Paste from Excel":
+        paste = st.text_area(
+            "Paste seller IDs",
+            height=140,
+            placeholder="Paste one column from Excel — one ID per line, or tab/comma-separated on one row.",
+            key="seller_paste",
+        )
+        tokens = parse_seller_ids(paste)
+        picked_ids = [t for t in tokens if t in in_city]
+        skipped = [t for t in tokens if t not in in_city]
+        if tokens:
+            st.caption(f"**{len(picked_ids)}** matched in this city/range" + (
+                f" · **{len(skipped)}** not found (ignored)" if skipped else ""
+            ))
+        if not tokens:
+            st.info("Paste seller IDs above.")
+            st.stop()
+        if not picked_ids:
+            st.warning("None of the pasted IDs have shipments in this city/date range.")
+            st.stop()
+    else:
+        search = st.text_input("Narrow list", "").strip().lower()
+        seller_ids = [s for s in vols.index.astype(str) if not search or search in s.lower()]
+        if not seller_ids:
+            st.warning("No seller matches filter.")
+            st.stop()
+
+        labels = {sid: f"{sid} ({int(vols[sid]):,} shipments)" for sid in seller_ids}
+        label_list = [labels[s] for s in seller_ids]
+        default_n = min(3, len(label_list))
+        _, c_all = st.columns([4, 1])
+        with c_all:
+            if st.button("All sellers", use_container_width=True):
+                st.session_state["seller_multi"] = label_list
+        picked_labels = st.multiselect(
+            "Seller(s)",
+            label_list,
+            default=label_list[:default_n],
+            key="seller_multi",
+            placeholder="Choose one or more sellers",
+        )
+        if not picked_labels:
+            st.info("Select at least one seller.")
+            st.stop()
+        picked_ids = [s for s, lbl in labels.items() if lbl in picked_labels]
     grain = st.selectbox("Extra breakdown", ["—", "Day", "Week", "Month"])
 
     sub = city_slice[city_slice["seller_id"].isin(picked_ids)]
