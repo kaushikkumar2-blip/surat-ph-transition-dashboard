@@ -87,7 +87,7 @@ INNER JOIN (
 
 ## 4. FDP Spark query (seller × create date; export for dashboard)
 
-Cohort export — **canonical SQL:** `pickup_cohort_sellers.sql` (`BETWEEN 20260901 AND 20261209`, 58 sellers in `seller_cohort_ids.txt`).
+Cohort export — **canonical SQL:** `pickup_cohort_sellers.sql` (`BETWEEN 20260901 AND 20261210`, 58 sellers in `seller_cohort_ids.txt`).
 
 ```sql
 SELECT
